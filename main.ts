@@ -184,7 +184,7 @@ class Solver {
   search(g0: Int8Array): Int8Array | null {
     const H = this.H, W = this.W;
     let branchBest: { f: Int8Array; e: Int8Array; score: number } | null = null;
-    const settle = (g: Int8Array): number => {
+    const settle = (g: Int8Array, depth: number): number => {
       for (let moved = true; moved;) {
         moved = false;
         branchBest = null;
@@ -192,9 +192,17 @@ class Solver {
         for (let cell = 0; cell < g.length; cell++) {
           if (g[cell] !== U) continue;
           if (work > WORK_CAP) return -1;
-          const a = this.trySet(g, cell, F);
+          const trial = (v: number): Int8Array | null => {
+            const ng = this.trySet(g, cell, v);
+            if (ng === null || depth === 0) return ng;
+            const saved = branchBest;
+            const st = settle(ng, depth - 1);
+            branchBest = saved;
+            return st >= 0 ? ng : null;
+          };
+          const a = trial(F);
           if (a !== null && this.unknowns(a) === 0) { g.set(a); return 1; }
-          const b = this.trySet(g, cell, E);
+          const b = trial(E);
           if (a === null && b === null) return -1;
           if (b !== null && this.unknowns(b) === 0 && a === null) { g.set(b); return 1; }
           if (a === null) { g.set(b!); moved = true; continue; }
@@ -233,14 +241,14 @@ class Solver {
       }
       return best;
     };
-    const visit = (g: Int8Array): Int8Array | null => {
-      const st = settle(g);
+    const visit = (g: Int8Array, deep: boolean): Int8Array | null => {
+      const st = settle(g, deep ? 1 : 0);
       if (st === 1) return g;
       if (st !== 0) return null;
       if (branchBest !== null) {
         const kids = this.unknowns(branchBest.f) <= this.unknowns(branchBest.e) ? [branchBest.f, branchBest.e] : [branchBest.e, branchBest.f];
         for (const kid of kids) {
-          const sol = visit(new Int8Array(kid));
+          const sol = visit(new Int8Array(kid), false);
           if (sol !== null) return sol;
           if (work > WORK_CAP) return null;
         }
@@ -253,13 +261,13 @@ class Solver {
         ng[cell] = v;
         const r = Math.floor(cell / W), c = cell % W;
         if (!this.propagate(ng, [r, H + c])) continue;
-        const sol = visit(ng);
+        const sol = visit(ng, false);
         if (sol !== null) return sol;
         if (work > WORK_CAP) return null;
       }
       return null;
     };
-    return visit(new Int8Array(g0));
+    return visit(new Int8Array(g0), W * H > 2500);
   }
   solve(): Int8Array {
     work = 0;
