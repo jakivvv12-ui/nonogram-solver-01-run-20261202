@@ -205,39 +205,33 @@ class Solver {
       }
       if (counts.length === 0) return g;
       counts.sort((a, b) => a.count - b.count || a.unk - b.unk || a.id - b.id);
-      const candSet = new Set<number>();
-      for (const cl of counts.slice(0, 3)) {
-        if (cl.id < H) { for (let c = 0; c < W; c++) if (g[cl.id * W + c] === U) candSet.add(cl.id * W + c); }
-        else { const c = cl.id - H; for (let r = 0; r < H; r++) if (g[r * W + c] === U) candSet.add(r * W + c); }
-      }
-      const cand = [...candSet].sort((a, b) => (rowU[Math.floor(a / W)]! + colU[a % W]!) - (rowU[Math.floor(b / W)]! + colU[b % W]!) || a - b).slice(0, 90);
-      let progressed = false;
+      const unkList: number[] = [];
+      for (let i = 0; i < g.length; i++) if (g[i] === U) unkList.push(i);
+      const forced = new Map<number, number>();
       let best: { f: Int8Array; e: Int8Array; score: number } | null = null;
-      for (const idx of cand) {
+      for (const idx of unkList) {
         if (work > WORK_CAP) return null;
         const rf = this.trySet(g, idx, F);
         const re = this.trySet(g, idx, E);
         if (rf === null && re === null) return null;
-        if (rf === null) { g = re!; progressed = true; break; }
-        if (re === null) { g = rf; progressed = true; break; }
-        let common = false;
-        const seeds: number[] = [];
+        if (rf === null) { forced.set(idx, E); continue; }
+        if (re === null) { forced.set(idx, F); continue; }
         for (let i = 0; i < g.length; i++) {
           if (g[i] === U && rf[i] !== U && rf[i] === re[i]) {
-            g[i] = rf[i]!;
-            common = true;
-            seeds.push(Math.floor(i / W), H + (i % W));
+            const old = forced.get(i);
+            if (old !== undefined && old !== rf[i]) return null;
+            forced.set(i, rf[i]!);
           }
-        }
-        if (common) {
-          if (!this.propagate(g, seeds)) return null;
-          progressed = true;
-          break;
         }
         const score = this.unknowns(rf) * this.unknowns(re);
         if (best === null || score < best.score) best = { f: rf, e: re, score };
       }
-      if (progressed) continue;
+      if (forced.size > 0) {
+        const seeds: number[] = [];
+        for (const [i, v] of forced) { g[i] = v; seeds.push(Math.floor(i / W), H + (i % W)); }
+        if (!this.propagate(g, seeds)) return null;
+        continue;
+      }
       const minLine = counts[0]!;
       if (minLine.count <= 160) {
         load(minLine.id);
