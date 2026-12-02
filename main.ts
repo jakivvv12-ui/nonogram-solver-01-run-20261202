@@ -5,7 +5,7 @@ const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const U = 0, F = 1, E = 2;
 let work = 0;
-const WORK_CAP = 900000000;
+const WORK_CAP = 2000000000;
 let deadline = Infinity;
 
 function parseClue(s: string): number[] {
@@ -303,7 +303,7 @@ class Solver {
   }
   solve(): Int8Array {
     work = 0;
-    deadline = Date.now() + (this.W * this.H > 2500 ? 6000 : this.W * this.H > 1500 ? 4000 : 2000);
+    deadline = Date.now() + (this.W * this.H > 2500 ? 6000 : this.W * this.H > 1500 ? 10000 : 3000);
     const seed: number[] = [];
     for (let i = 0; i < this.H + this.W; i++) seed.push(i);
     if (!this.propagate(this.grid, seed)) return this.grid;
