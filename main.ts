@@ -7,6 +7,7 @@ const U = 0, F = 1, E = 2;
 let work = 0;
 const WORK_CAP = 2000000000;
 let deadline = Infinity;
+const T0 = Date.now();
 
 function parseClue(s: string): number[] {
   const a = s.trim().split(/\s+/).filter((x) => x.length > 0).map(Number);
@@ -184,7 +185,7 @@ class Solver {
         if (cnt < 0) return false;
         for (let i = 0; i < cnt; i++) { const r = L.chP[i]!; g[r * W + c] = L.chV[i]!; push(r); }
       }
-      if (work > WORK_CAP) return false;
+      if (work > WORK_CAP || Date.now() > deadline) return false;
     }
     return true;
   }
@@ -303,7 +304,7 @@ class Solver {
   }
   solve(): Int8Array {
     work = 0;
-    deadline = Date.now() + (this.W * this.H > 2500 ? 6000 : this.W * this.H > 1500 ? 10000 : 3000);
+    deadline = Math.min(Date.now() + (this.W * this.H > 2500 ? 5000 : this.W * this.H > 1500 ? 9000 : 3000), T0 + 52000);
     const seed: number[] = [];
     for (let i = 0; i < this.H + this.W; i++) seed.push(i);
     if (!this.propagate(this.grid, seed)) return this.grid;
