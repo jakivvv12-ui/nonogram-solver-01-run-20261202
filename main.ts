@@ -303,7 +303,7 @@ class Solver {
   }
   solve(): Int8Array {
     work = 0;
-    deadline = Math.min(Date.now() + (this.W * this.H > 2500 ? 5000 : this.W * this.H > 1500 ? 9000 : 3000), T0 + 52000);
+    deadline = Math.min(Date.now() + (this.W * this.H > 2500 ? 11000 : this.W * this.H > 1500 ? 9000 : 3000), T0 + 54000);
     const seed: number[] = [];
     for (let i = 0; i < this.H + this.W; i++) seed.push(i);
     if (!this.propagate(this.grid, seed)) return this.grid;
