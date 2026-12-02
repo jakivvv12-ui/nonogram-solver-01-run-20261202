@@ -209,7 +209,6 @@ class Solver {
         for (let i = 0; i < g.length; i++) if (g[i] === U) { rowU[Math.floor(i / W)]!++; colU[i % W]!++; }
         for (let cell = 0; cell < g.length; cell++) {
           if (g[cell] !== U) continue;
-          if (rowU[Math.floor(cell / W)]! > 20 && colU[cell % W]! > 20) continue;
           if (work > WORK_CAP || Date.now() > deadline) return -1;
           const trial = (v: number): Int8Array | null => {
             const ng = this.trySet(g, cell, v);
