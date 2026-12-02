@@ -5,7 +5,7 @@ const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const U = 0, F = 1, E = 2;
 let work = 0;
-const WORK_CAP = 260000000;
+const WORK_CAP = 2000000000;
 
 function parseClue(s: string): number[] {
   const a = s.trim().split(/\s+/).filter((x) => x.length > 0).map(Number);
