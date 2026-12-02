@@ -5,7 +5,8 @@ const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const U = 0, F = 1, E = 2;
 let work = 0;
-const WORK_CAP = 2000000000;
+const WORK_CAP = 900000000;
+let deadline = Infinity;
 
 function parseClue(s: string): number[] {
   const a = s.trim().split(/\s+/).filter((x) => x.length > 0).map(Number);
@@ -14,77 +15,89 @@ function parseClue(s: string): number[] {
 
 function makeLine(n: number, blocks: number[]) {
   const k = blocks.length;
-  const starts: number[] = [];
-  let s = k + 1;
-  for (let j = 0; j < k; j++) { starts.push(s); s += blocks[j]!; }
-  const S = s;
-  const tF = new Int32Array(S).fill(-1);
-  const tE = new Int32Array(S).fill(-1);
-  const acc = new Uint8Array(S);
-  for (let j = 0; j <= k; j++) {
-    tE[j] = j;
-    if (j < k) tF[j] = starts[j]!;
-  }
-  for (let j = 0; j < k; j++) {
-    for (let r = 1; r <= blocks[j]!; r++) {
-      const id = starts[j]! + r - 1;
-      if (r < blocks[j]!) tF[id] = id + 1;
-      else tE[id] = j + 1;
-    }
-  }
-  acc[k] = 1;
-  if (k > 0) acc[starts[k - 1]! + blocks[k - 1]! - 1] = 1;
-  return { n, S, tF, tE, acc, fw: new Uint8Array((n + 1) * S), bw: new Uint8Array((n + 1) * S), cells: new Int8Array(n) };
+  return {
+    n, k, b: blocks,
+    fwd: new Uint8Array((k + 1) * (n + 1)),
+    bwd: new Uint8Array((k + 1) * (n + 2)),
+    eB: new Int32Array(n + 1), fB: new Int32Array(n + 1),
+    canE: new Uint8Array(n), mark: new Int32Array(n + 1),
+    chP: new Int32Array(n), chV: new Int8Array(n),
+    cells: new Int8Array(n),
+  };
 }
 
 type Line = ReturnType<typeof makeLine>;
 
-function solveLine(L: Line): [number, number][] | null {
-  work += L.n * L.S * 3;
-  const { n, S, tF, tE, acc, fw, bw, cells } = L;
-  fw.fill(0); bw.fill(0);
-  fw[0] = 1;
-  for (let p = 0; p < n; p++) {
-    const c = cells[p]!;
-    const base = p * S, nb = (p + 1) * S;
-    for (let s = 0; s < S; s++) {
-      if (!fw[base + s]) continue;
-      if (c !== E && tF[s]! >= 0) fw[nb + tF[s]!] = 1;
-      if (c !== F && tE[s]! >= 0) fw[nb + tE[s]!] = 1;
+function solveLine(L: Line): number {
+  const { n, k, b, fwd, bwd, eB, fB, canE, mark, chP, chV, cells } = L;
+  work += n * (k + 1) * 4;
+  eB[0] = 0; fB[0] = 0;
+  for (let i = 0; i < n; i++) {
+    eB[i + 1] = eB[i]! + (cells[i] === E ? 1 : 0);
+    fB[i + 1] = fB[i]! + (cells[i] === F ? 1 : 0);
+  }
+  const W1 = n + 1;
+  for (let i = 0; i <= n; i++) fwd[i] = fB[i] === 0 ? 1 : 0;
+  for (let j = 1; j <= k; j++) {
+    const len = b[j - 1]!;
+    for (let i = 1; i <= n; i++) {
+      let ok = fwd[j * W1 + i - 1] === 1 && cells[i - 1] !== F;
+      const s = i - len;
+      if (!ok && s >= 0 && eB[i] === eB[s]) {
+        if (j === 1) ok = fwd[s] === 1;
+        else ok = s >= 1 && cells[s - 1] !== F && fwd[(j - 1) * W1 + s - 1] === 1;
+      }
+      fwd[j * W1 + i] = ok ? 1 : 0;
     }
   }
-  for (let s = 0; s < S; s++) bw[n * S + s] = acc[s]!;
-  for (let p = n - 1; p >= 0; p--) {
-    const c = cells[p]!;
-    const base = p * S, nb = (p + 1) * S;
-    for (let s = 0; s < S; s++) {
-      let ok = 0;
-      if (c !== E && tF[s]! >= 0 && bw[nb + tF[s]!]) ok = 1;
-      if (!ok && c !== F && tE[s]! >= 0 && bw[nb + tE[s]!]) ok = 1;
-      bw[base + s] = ok;
+  if (fwd[k * W1 + n] !== 1) return -1;
+  const W2 = n + 2;
+  for (let i = 0; i <= n; i++) bwd[k * W2 + i] = fB[n] === fB[i] ? 1 : 0;
+  for (let j = k - 1; j >= 0; j--) {
+    const len = b[j]!;
+    for (let i = n - 1; i >= 0; i--) {
+      let ok = cells[i] !== F && bwd[j * W2 + i + 1] === 1;
+      const e = i + len;
+      if (!ok && e <= n && eB[e] === eB[i]) {
+        if (j === k - 1) ok = bwd[k * W2 + e] === 1;
+        else ok = e < n && cells[e] !== F && bwd[(j + 1) * W2 + e + 1] === 1;
+      }
+      bwd[j * W2 + i] = ok ? 1 : 0;
     }
   }
-  if (!bw[0]) return null;
-  const out: [number, number][] = [];
-  for (let p = 0; p < n; p++) {
-    const c = cells[p]!;
-    const base = p * S, nb = (p + 1) * S;
-    let canF = false, canE = false;
-    for (let s = 0; s < S; s++) {
-      if (!fw[base + s] || !bw[base + s]) continue;
-      if (c !== E && tF[s]! >= 0 && bw[nb + tF[s]!]) canF = true;
-      if (c !== F && tE[s]! >= 0 && bw[nb + tE[s]!]) canE = true;
-      if (canF && canE) break;
-    }
-    if (c === F && !canF) return null;
-    if (c === E && !canE) return null;
-    if (c === U) {
-      if (canF && !canE) out.push([p, F]);
-      else if (canE && !canF) out.push([p, E]);
-      else if (!canF && !canE) return null;
+  canE.fill(0);
+  for (let c = 0; c < n; c++) {
+    if (cells[c] === F) continue;
+    for (let j = 0; j <= k; j++) {
+      if (fwd[j * W1 + c] === 1 && bwd[j * W2 + c + 1] === 1) { canE[c] = 1; break; }
     }
   }
-  return out;
+  mark.fill(0);
+  for (let j = 0; j < k; j++) {
+    const len = b[j]!;
+    for (let s = 0; s + len <= n; s++) {
+      if (eB[s + len] !== eB[s]) continue;
+      const left = j === 0 ? fwd[s] === 1 : s >= 1 && cells[s - 1] !== F && fwd[j * W1 + s - 1] === 1;
+      if (!left) continue;
+      const e = s + len;
+      const right = j === k - 1 ? bwd[k * W2 + e] === 1 : e < n && cells[e] !== F && bwd[(j + 1) * W2 + e + 1] === 1;
+      if (!right) continue;
+      mark[s]!++;
+      mark[e]!--;
+    }
+  }
+  let run = 0, cnt = 0;
+  for (let c = 0; c < n; c++) {
+    run += mark[c]!;
+    const f = run > 0;
+    const e = canE[c] === 1;
+    if (!f && !e) return -1;
+    if (cells[c] === U) {
+      if (f && !e) { chP[cnt] = c; chV[cnt] = F; cnt++; }
+      else if (e && !f) { chP[cnt] = c; chV[cnt] = E; cnt++; }
+    }
+  }
+  return cnt;
 }
 
 function countLine(L: Line, cap: number): number {
@@ -161,15 +174,15 @@ class Solver {
       if (id < H) {
         const r = id;
         for (let c = 0; c < W; c++) L.cells[c] = g[r * W + c]!;
-        const ch = solveLine(L);
-        if (ch === null) return false;
-        for (const [c, v] of ch) { g[r * W + c] = v; push(H + c); }
+        const cnt = solveLine(L);
+        if (cnt < 0) return false;
+        for (let i = 0; i < cnt; i++) { const c = L.chP[i]!; g[r * W + c] = L.chV[i]!; push(H + c); }
       } else {
         const c = id - H;
         for (let r = 0; r < H; r++) L.cells[r] = g[r * W + c]!;
-        const ch = solveLine(L);
-        if (ch === null) return false;
-        for (const [r, v] of ch) { g[r * W + c] = v; push(r); }
+        const cnt = solveLine(L);
+        if (cnt < 0) return false;
+        for (let i = 0; i < cnt; i++) { const r = L.chP[i]!; g[r * W + c] = L.chV[i]!; push(r); }
       }
       if (work > WORK_CAP) return false;
     }
@@ -185,14 +198,18 @@ class Solver {
     const H = this.H, W = this.W;
     let branchBest: { f: Int8Array; e: Int8Array; score: number; cell: number } | null = null;
     let restart = 0, nodeLimit = 250, nodes = 0, aborted = false;
+    const dead = new Set<string>();
     const settle = (g: Int8Array, depth: number): number => {
       for (let moved = true; moved;) {
         moved = false;
         branchBest = null;
         if (this.unknowns(g) === 0) return 1;
+        const rowU = new Int32Array(H), colU = new Int32Array(W);
+        for (let i = 0; i < g.length; i++) if (g[i] === U) { rowU[Math.floor(i / W)]!++; colU[i % W]!++; }
         for (let cell = 0; cell < g.length; cell++) {
           if (g[cell] !== U) continue;
-          if (work > WORK_CAP) return -1;
+          if (rowU[Math.floor(cell / W)]! > 20 && colU[cell % W]! > 20) continue;
+          if (work > WORK_CAP || Date.now() > deadline) return -1;
           const trial = (v: number): Int8Array | null => {
             const ng = this.trySet(g, cell, v);
             if (ng === null || depth === 0) return ng;
@@ -247,6 +264,8 @@ class Solver {
       const st = settle(g, deep ? 1 : 0);
       if (st === 1) return g;
       if (st !== 0) return null;
+      const deadKey = String.fromCharCode(...g);
+      if (dead.has(deadKey)) return null;
       if (branchBest !== null) {
         const ordered = this.unknowns(branchBest.f) <= this.unknowns(branchBest.e) ? [branchBest.f, branchBest.e] : [branchBest.e, branchBest.f];
         const kids = (restart + branchBest.cell) % 2 === 0 ? ordered : [ordered[1]!, ordered[0]!];
@@ -255,6 +274,7 @@ class Solver {
           if (sol !== null) return sol;
           if (work > WORK_CAP) return null;
         }
+        if (!aborted) dead.add(deadKey);
         return null;
       }
       const cell = branchCell(g);
@@ -268,6 +288,7 @@ class Solver {
         if (sol !== null) return sol;
         if (work > WORK_CAP) return null;
       }
+      if (!aborted) dead.add(deadKey);
       return null;
     };
     for (restart = 0; restart < 40 && work <= WORK_CAP; restart++) {
@@ -282,6 +303,7 @@ class Solver {
   }
   solve(): Int8Array {
     work = 0;
+    deadline = Date.now() + (this.W * this.H > 2500 ? 6000 : this.W * this.H > 1500 ? 4000 : 2000);
     const seed: number[] = [];
     for (let i = 0; i < this.H + this.W; i++) seed.push(i);
     if (!this.propagate(this.grid, seed)) return this.grid;
