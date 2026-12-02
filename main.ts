@@ -108,86 +108,206 @@ class Solver {
     const ng = new Int8Array(g); ng[idx] = v;
     return this.propagate(ng, [Math.floor(idx / this.W), this.H + (idx % this.W)]) ? ng : null;
   }
-  search(g0: Int8Array): Int8Array | null {
-    const H = this.H, W = this.W, dead = new Set<string>();
-    let best: { f: Int8Array; e: Int8Array; score: number; cell: number } | null = null;
-    let restart = 0, nodeLimit = 250, nodes = 0, aborted = false;
-    const settle = (g: Int8Array, depth: number): number => {
-      for (let moved = true; moved;) {
-        moved = false; best = null;
-        if (this.unknowns(g) === 0) return 1;
-        for (let cell = 0; cell < g.length; cell++) {
-          if (g[cell] !== U) continue;
-          if (work > CAP || Date.now() > deadline) return -1;
-          const trial = (v: number): Int8Array | null => {
-            const ng = this.trySet(g, cell, v);
-            if (ng === null || depth === 0) return ng;
-            const saved = best, st = settle(ng, depth - 1);
-            best = saved;
-            return st >= 0 ? ng : null;
-          };
-          const a = trial(F);
-          if (a !== null && this.unknowns(a) === 0) { g.set(a); return 1; }
-          const b = trial(E);
-          if (a === null && b === null) return -1;
-          if (b !== null && this.unknowns(b) === 0 && a === null) { g.set(b); return 1; }
-          if (a === null) { g.set(b!); moved = true; continue; }
-          if (b === null) { g.set(a); moved = true; continue; }
-          let changed = false; const seeds: number[] = [];
-          for (let i = 0; i < g.length; i++) if (g[i] === U && a[i] !== U && a[i] === b[i]) { g[i] = a[i]!; changed = true; seeds.push(Math.floor(i / W), H + (i % W)); }
-          if (changed) { if (!this.propagate(g, seeds)) return -1; moved = true; }
-          else { const score = this.unknowns(a) * this.unknowns(b); if (best === null || score < best.score) best = { f: a, e: b, score, cell }; }
+  belief: Float64Array = new Float64Array(0);
+  marginals(p: Float64Array, b: number[]): Float64Array {
+    const n = p.length, k = b.length, W1 = n + 1, W2 = n + 2;
+    const F = new Float64Array((k + 1) * W1), B = new Float64Array((k + 1) * W2);
+    F[0] = 1;
+    for (let i = 1; i <= n; i++) F[i] = F[i - 1]! * (1 - p[i - 1]!);
+    for (let j = 1; j <= k; j++) {
+      const len = b[j - 1]!;
+      for (let i = 1; i <= n; i++) {
+        let v = F[j * W1 + i - 1]! * (1 - p[i - 1]!);
+        const s = i - len;
+        if (s >= 0) {
+          let bw = 1;
+          for (let t = s; t < i; t++) bw *= p[t]!;
+          v += (j === 1 ? F[s]! : s >= 1 ? F[(j - 1) * W1 + s - 1]! * (1 - p[s - 1]!) : 0) * bw;
         }
+        F[j * W1 + i] = v;
       }
-      return this.unknowns(g) === 0 ? 1 : 0;
-    };
-    const branchCell = (g: Int8Array): number => {
-      let bestCell = -1, bestCount = Infinity;
-      for (let y = 0; y < H; y++) { let n = 0, first = -1; for (let x = 0; x < W; x++) if (g[y * W + x] === U) { n++; if (first < 0) first = y * W + x; } if (n > 0 && n < bestCount) { bestCount = n; bestCell = first; } }
-      for (let x = 0; x < W; x++) { let n = 0, first = -1; for (let y = 0; y < H; y++) if (g[y * W + x] === U) { n++; if (first < 0) first = y * W + x; } if (n > 0 && n < bestCount) { bestCount = n; bestCell = first; } }
-      return bestCell;
-    };
-    const visit = (g: Int8Array, deep: boolean): Int8Array | null => {
-      if (++nodes > nodeLimit) { aborted = true; return null; }
-      const st = settle(g, deep ? 1 : 0);
-      if (st === 1) return g;
-      if (st !== 0) return null;
-      const key = String.fromCharCode(...g);
-      if (dead.has(key)) return null;
-      if (best !== null) {
-        const ordered = this.unknowns(best.f) <= this.unknowns(best.e) ? [best.f, best.e] : [best.e, best.f];
-        const kids = (restart + best.cell) % 2 === 0 ? ordered : [ordered[1]!, ordered[0]!];
-        for (const kid of kids) { const sol = visit(new Int8Array(kid), false); if (sol !== null) return sol; if (work > CAP) return null; }
-        if (!aborted) dead.add(key);
-        return null;
+    }
+    const Z = F[k * W1 + n]!;
+    if (!(Z > 0)) return new Float64Array(p);
+    B[k * W2 + n] = 1;
+    for (let i = n - 1; i >= 0; i--) B[k * W2 + i] = B[k * W2 + i + 1]! * (1 - p[i]!);
+    for (let j = k - 1; j >= 0; j--) {
+      const len = b[j]!;
+      for (let i = n - 1; i >= 0; i--) {
+        let v = B[j * W2 + i + 1]! * (1 - p[i]!);
+        const e = i + len;
+        if (e <= n) {
+          let bw = 1;
+          for (let t = i; t < e; t++) bw *= p[t]!;
+          v += bw * (j === k - 1 ? B[k * W2 + e]! : e < n ? B[(j + 1) * W2 + e + 1]! * (1 - p[e]!) : 0);
+        }
+        B[j * W2 + i] = v;
       }
-      const cell = branchCell(g);
-      if (cell < 0) return null;
-      for (const v of (restart + cell) % 2 === 0 ? [F, E] : [E, F]) {
-        const ng = new Int8Array(g); ng[cell] = v;
-        if (!this.propagate(ng, [Math.floor(cell / W), H + (cell % W)])) continue;
-        const sol = visit(ng, false);
-        if (sol !== null) return sol;
-        if (work > CAP) return null;
+    }
+    const out = new Float64Array(n);
+    for (let j = 0; j < k; j++) {
+      const len = b[j]!;
+      for (let s = 0; s + len <= n; s++) {
+        const e = s + len;
+        let bw = 1;
+        for (let t = s; t < e; t++) bw *= p[t]!;
+        const left = j === 0 ? F[s]! : s >= 1 ? F[j * W1 + s - 1]! * (1 - p[s - 1]!) : 0;
+        const right = j === k - 1 ? B[k * W2 + e]! : e < n ? B[(j + 1) * W2 + e + 1]! * (1 - p[e]!) : 0;
+        const w = left * bw * right / Z;
+        for (let t = s; t < e; t++) out[t]! += w;
       }
-      if (!aborted) dead.add(key);
-      return null;
-    };
-    for (restart = 0; restart < 40 && work <= CAP; restart++) {
-      nodes = 0; aborted = false; nodeLimit = 250 * (1 << Math.min(restart, 5));
-      const sol = visit(new Int8Array(g0), W * H > 2500 && restart === 0);
+    }
+    return out;
+  }
+  bp(g: Int8Array): Float64Array {
+    const H = this.H, W = this.W, N = W * H;
+    const a = new Float64Array(N), b = new Float64Array(N), p = new Float64Array(N);
+    const sig = (x: number) => 1 / (1 + Math.exp(-x));
+    const logit = (q: number) => { q = Math.min(0.999999, Math.max(0.000001, q)); return Math.log(q / (1 - q)); };
+    const clamp = (x: number) => Math.max(-20, Math.min(20, x));
+    for (let it = 0; it < 90; it++) {
+      let change = 0;
+      for (let y = 0; y < H; y++) {
+        const line = new Float64Array(W);
+        for (let x = 0; x < W; x++) { const i = y * W + x; line[x] = g[i] === F ? 0.999999 : g[i] === E ? 0.000001 : sig(b[i]!); }
+        const m = this.marginals(line, this.lines[y]!.b);
+        for (let x = 0; x < W; x++) { const i = y * W + x; if (g[i] === U) { const nv = 0.5 * a[i]! + 0.5 * clamp(logit(m[x]!) - b[i]!); change = Math.max(change, Math.abs(nv - a[i]!)); a[i] = nv; } }
+      }
+      for (let x = 0; x < W; x++) {
+        const line = new Float64Array(H);
+        for (let y = 0; y < H; y++) { const i = y * W + x; line[y] = g[i] === F ? 0.999999 : g[i] === E ? 0.000001 : sig(a[i]!); }
+        const m = this.marginals(line, this.lines[H + x]!.b);
+        for (let y = 0; y < H; y++) { const i = y * W + x; if (g[i] === U) { const nv = 0.5 * b[i]! + 0.5 * clamp(logit(m[y]!) - a[i]!); change = Math.max(change, Math.abs(nv - b[i]!)); b[i] = nv; } }
+      }
+      if (change < 1e-5) break;
+    }
+    for (let i = 0; i < N; i++) p[i] = g[i] === F ? 1 : g[i] === E ? 0 : sig(a[i]! + b[i]!);
+    return p;
+  }
+  lineCost(x: Uint8Array, b: number[]): number {
+    const n = x.length, k = b.length, W1 = n + 1, INF = 1000000000;
+    const pref = new Int32Array(n + 1);
+    for (let i = 0; i < n; i++) pref[i + 1] = pref[i]! + x[i]!;
+    const dp = new Int32Array((k + 1) * W1).fill(INF);
+    for (let i = 0; i <= n; i++) dp[i] = pref[i]!;
+    for (let j = 1; j <= k; j++) {
+      const len = b[j - 1]!;
+      for (let i = 1; i <= n; i++) {
+        let v = dp[j * W1 + i - 1]! + x[i - 1]!;
+        const s = i - len;
+        if (s >= 0) {
+          const prev = j === 1 ? dp[s]! : s >= 1 ? dp[(j - 1) * W1 + s - 1]! + x[s - 1]! : INF;
+          v = Math.min(v, prev + len - (pref[i]! - pref[s]!));
+        }
+        dp[j * W1 + i] = v;
+      }
+    }
+    return dp[k * W1 + n]!;
+  }
+  bpSolve(g0: Int8Array): Int8Array | null {
+    const H = this.H, W = this.W, N = W * H;
+    const p = this.bp(g0);
+    this.belief = p;
+    const bin = new Uint8Array(N);
+    for (let i = 0; i < N; i++) bin[i] = g0[i] === F ? 1 : g0[i] === E ? 0 : p[i]! >= 0.5 ? 1 : 0;
+    const badR = new Uint8Array(H), badC = new Uint8Array(W), buf = new Uint8Array(Math.max(W, H));
+    for (let y = 0; y < H; y++) { for (let x = 0; x < W; x++) buf[x] = bin[y * W + x]!; if (this.lineCost(buf.subarray(0, W), this.lines[y]!.b) > 0) badR[y] = 1; }
+    for (let x = 0; x < W; x++) { for (let y = 0; y < H; y++) buf[y] = bin[y * W + x]!; if (this.lineCost(buf.subarray(0, H), this.lines[H + x]!.b) > 0) badC[x] = 1; }
+    const seed: number[] = [];
+    for (let i = 0; i < H + W; i++) seed.push(i);
+    for (const th of [0.99999, 0.999999, 0.9999999, 0.99999999]) {
+      const g = new Int8Array(N);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (g0[i] !== U) g[i] = g0[i]!;
+        else if (badR[y] === 1 || badC[x] === 1 || (p[i]! < th && p[i]! > 1 - th)) g[i] = U;
+        else g[i] = bin[i] === 1 ? F : E;
+      }
+      if (!this.propagate(g, seed)) continue;
+      if (this.unknowns(g) === 0) return g;
+      const sol = this.search(g);
       if (sol !== null) return sol;
-      if (!aborted) return null;
+      if (Date.now() > deadline) return null;
     }
     return null;
   }
+  search(g0: Int8Array): Int8Array | null {
+    const H = this.H, W = this.W, cells = W * H;
+    const candLimit = cells > 2500 ? 28 : 1000000;
+    const branchLimit = cells > 2500 ? 14 : 1000000;
+    let nodes = 0;
+    const candidates = (g: Int8Array, limit: number): number[] => {
+      const rowU = new Int32Array(H), colU = new Int32Array(W);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (g[y * W + x] === U) { rowU[y]!++; colU[x]!++; }
+      const lines: { u: number; id: number }[] = [];
+      for (let y = 0; y < H; y++) if (rowU[y]! > 0) lines.push({ u: rowU[y]!, id: y });
+      for (let x = 0; x < W; x++) if (colU[x]! > 0) lines.push({ u: colU[x]!, id: H + x });
+      lines.sort((a, b) => a.u - b.u || a.id - b.id);
+      const out: number[] = [], seen = new Uint8Array(cells);
+      for (const line of lines) {
+        let taken = 0;
+        if (line.id < H) {
+          const y = line.id;
+          for (let x = 0; x < W && taken < (cells > 2500 ? 3 : 1000000); x++) { const i = y * W + x; if (g[i] === U && !seen[i]) { seen[i] = 1; out.push(i); taken++; if (out.length >= limit) return out; } }
+        } else {
+          const x = line.id - H;
+          for (let y = 0; y < H && taken < (cells > 2500 ? 3 : 1000000); y++) { const i = y * W + x; if (g[i] === U && !seen[i]) { seen[i] = 1; out.push(i); taken++; if (out.length >= limit) return out; } }
+        }
+      }
+      return out;
+    };
+    const dfs = (g: Int8Array): Int8Array | null => {
+      if (Date.now() > deadline || work > CAP) return null;
+      nodes++;
+      let best: { a: Int8Array; b: Int8Array; score: number; cell: number } | null = null;
+      for (let round = 0; ; round++) {
+        if (this.unknowns(g) === 0) return g;
+        best = null;
+        let changed = false;
+        const cands = candidates(g, round === 0 ? candLimit : branchLimit);
+        for (const cell of cands) {
+          if (g[cell] !== U) continue;
+          if (Date.now() > deadline || work > CAP) return null;
+          const a = this.trySet(g, cell, F);
+          const b = this.trySet(g, cell, E);
+          if (a === null && b === null) return null;
+          if (a !== null && this.unknowns(a) === 0) return a;
+          if (b !== null && this.unknowns(b) === 0) return b;
+          if (a === null) { g.set(b!); changed = true; break; }
+          if (b === null) { g.set(a); changed = true; break; }
+          const seeds: number[] = [];
+          for (let i = 0; i < cells; i++) {
+            if (g[i] === U && a[i] !== U && a[i] === b[i]) { g[i] = a[i]!; seeds.push(Math.floor(i / W), H + (i % W)); }
+          }
+          if (seeds.length > 0) {
+            if (!this.propagate(g, seeds)) return null;
+            changed = true; break;
+          }
+          const score = this.unknowns(a) * this.unknowns(b);
+          if (best === null || score < best.score) best = { a, b, score, cell };
+        }
+        if (!changed) break;
+        if (round > 200) break;
+      }
+      if (this.unknowns(g) === 0) return g;
+      if (best === null) return null;
+      const ordered = this.belief.length === cells ? (this.belief[best.cell]! >= 0.5 ? [best.a, best.b] : [best.b, best.a]) : (this.unknowns(best.a) <= this.unknowns(best.b) ? [best.a, best.b] : [best.b, best.a]);
+      for (const kid of ordered) {
+        const sol = dfs(new Int8Array(kid));
+        if (sol !== null) return sol;
+        if (Date.now() > deadline || work > CAP) return null;
+      }
+      return null;
+    };
+    return dfs(new Int8Array(g0));
+  }
   solve(): Int8Array {
     work = 0;
-    deadline = Math.min(Date.now() + (this.W * this.H > 2500 ? 5000 : this.W * this.H > 1500 ? 9000 : 3000), T0 + 52000);
+    deadline = Math.min(Date.now() + (this.W * this.H > 2500 ? 12000 : this.W * this.H > 1500 ? 9000 : 3000), T0 + 52000);
     const seed: number[] = [];
     for (let i = 0; i < this.H + this.W; i++) seed.push(i);
     if (!this.propagate(this.grid, seed)) return this.grid;
-    return this.search(this.grid) ?? this.grid;
+    if (this.W * this.H > 2500) { const bpSol = this.bpSolve(this.grid); if (bpSol !== null) return bpSol; } return this.search(this.grid) ?? this.grid;
   }
 }
 for (const id of readdirSync(I).sort()) {
