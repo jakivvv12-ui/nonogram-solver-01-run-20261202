@@ -14,89 +14,68 @@ function parseClue(s: string): number[] {
 
 function makeLine(n: number, blocks: number[]) {
   const k = blocks.length;
-  const m = n + 1;
-  const size = (k + 1) * m;
-  return {
-    n, k, b: blocks, m,
-    Fw: new Uint8Array(size), Bw: new Uint8Array(size), SR: new Uint8Array(size), BR: new Uint8Array(size), VS: new Uint8Array(size),
-    pF: new Int32Array(m), pE: new Int32Array(m), diff: new Int32Array(m),
-    C: new Float64Array(size), SC: new Float64Array(m),
-    cache: new Map<string, [number, number][] | null>(), countCache: new Map<string, number>(),
-    cells: new Int8Array(n),
-  };
+  const starts: number[] = [];
+  let s = k + 1;
+  for (let j = 0; j < k; j++) { starts.push(s); s += blocks[j]!; }
+  const S = s;
+  const tF = new Int32Array(S).fill(-1);
+  const tE = new Int32Array(S).fill(-1);
+  const acc = new Uint8Array(S);
+  for (let j = 0; j <= k; j++) {
+    tE[j] = j;
+    if (j < k) tF[j] = starts[j]!;
+  }
+  for (let j = 0; j < k; j++) {
+    for (let r = 1; r <= blocks[j]!; r++) {
+      const id = starts[j]! + r - 1;
+      if (r < blocks[j]!) tF[id] = id + 1;
+      else tE[id] = j + 1;
+    }
+  }
+  acc[k] = 1;
+  if (k > 0) acc[starts[k - 1]! + blocks[k - 1]! - 1] = 1;
+  return { n, S, tF, tE, acc, fw: new Uint8Array((n + 1) * S), bw: new Uint8Array((n + 1) * S), cells: new Int8Array(n) };
 }
 
 type Line = ReturnType<typeof makeLine>;
 
-function solveLineRaw(L: Line): [number, number][] | null {
-  const { n, k, b, m, Fw, Bw, SR, BR, VS, pF, pE, diff, cells } = L;
-  work += n * (k + 1) * 5;
-  pF[0] = 0; pE[0] = 0;
-  for (let i = 0; i < n; i++) {
-    pF[i + 1] = pF[i]! + (cells[i] === F ? 1 : 0);
-    pE[i + 1] = pE[i]! + (cells[i] === E ? 1 : 0);
-  }
-  Fw.fill(0); Fw[0] = 1;
-  for (let j = 0; j < k; j++) {
-    let sr = 0;
-    for (let s = 0; s <= n; s++) {
-      sr = Fw[j * m + s] || (s > 0 && sr && cells[s - 1] !== F) ? 1 : 0;
-      SR[j * m + s] = sr;
-    }
-    const bb = b[j]!;
-    for (let s = 0; s + bb <= n; s++) {
-      if (!SR[j * m + s] || pE[s + bb] !== pE[s]) continue;
-      const end = s + bb;
-      if (end === n) Fw[(j + 1) * m + n] = 1;
-      else if (cells[end] !== F) Fw[(j + 1) * m + end + 1] = 1;
-    }
-  }
-  Bw.fill(0); VS.fill(0);
-  for (let i = n; i >= 0; i--) Bw[k * m + i] = pF[n] === pF[i] ? 1 : 0;
-  for (let j = k - 1; j >= 0; j--) {
-    const bb = b[j]!;
-    for (let s = 0; s + bb <= n; s++) {
-      const end = s + bb;
-      VS[j * m + s] = pE[end] === pE[s] && (end === n || (cells[end] !== F && Bw[(j + 1) * m + end + 1])) ? 1 : 0;
-    }
-    for (let i = n; i >= 0; i--) {
-      let ok = 0;
-      if (i + bb <= n && VS[j * m + i]) ok = 1;
-      if (!ok && i < n && cells[i] !== F && Bw[j * m + i + 1]) ok = 1;
-      Bw[j * m + i] = ok;
-    }
-  }
-  if (!Bw[0]) return null;
-  diff.fill(0);
-  for (let j = 0; j < k; j++) {
-    const bb = b[j]!;
-    for (let s = 0; s + bb <= n; s++) {
-      if (SR[j * m + s] && VS[j * m + s]) { diff[s]!++; diff[s + bb]!--; }
-    }
-  }
-  for (let j = 0; j <= k; j++) {
-    let br = 0;
-    for (let p = 0; p < n; p++) {
-      br = cells[p] !== F && (Fw[j * m + p] || br) ? 1 : 0;
-      BR[j * m + p] = br;
-    }
-  }
-  const out: [number, number][] = [];
-  let run = 0;
+function solveLine(L: Line): [number, number][] | null {
+  work += L.n * L.S * 3;
+  const { n, S, tF, tE, acc, fw, bw, cells } = L;
+  fw.fill(0); bw.fill(0);
+  fw[0] = 1;
   for (let p = 0; p < n; p++) {
-    run += diff[p]!;
-    const canF = run > 0;
-    let canE = false;
-    if (cells[p] !== F) {
-      for (let j = 0; j <= k; j++) if (BR[j * m + p] && Bw[j * m + p + 1]) { canE = true; break; }
-      if (!canE) {
-        for (let j = 1; j <= k; j++) {
-          const s = p - b[j - 1]!;
-          if (s >= 0 && SR[(j - 1) * m + s] && VS[(j - 1) * m + s]) { canE = true; break; }
-        }
-      }
-    }
     const c = cells[p]!;
+    const base = p * S, nb = (p + 1) * S;
+    for (let s = 0; s < S; s++) {
+      if (!fw[base + s]) continue;
+      if (c !== E && tF[s]! >= 0) fw[nb + tF[s]!] = 1;
+      if (c !== F && tE[s]! >= 0) fw[nb + tE[s]!] = 1;
+    }
+  }
+  for (let s = 0; s < S; s++) bw[n * S + s] = acc[s]!;
+  for (let p = n - 1; p >= 0; p--) {
+    const c = cells[p]!;
+    const base = p * S, nb = (p + 1) * S;
+    for (let s = 0; s < S; s++) {
+      let ok = 0;
+      if (c !== E && tF[s]! >= 0 && bw[nb + tF[s]!]) ok = 1;
+      if (!ok && c !== F && tE[s]! >= 0 && bw[nb + tE[s]!]) ok = 1;
+      bw[base + s] = ok;
+    }
+  }
+  if (!bw[0]) return null;
+  const out: [number, number][] = [];
+  for (let p = 0; p < n; p++) {
+    const c = cells[p]!;
+    const base = p * S, nb = (p + 1) * S;
+    let canF = false, canE = false;
+    for (let s = 0; s < S; s++) {
+      if (!fw[base + s] || !bw[base + s]) continue;
+      if (c !== E && tF[s]! >= 0 && bw[nb + tF[s]!]) canF = true;
+      if (c !== F && tE[s]! >= 0 && bw[nb + tE[s]!]) canE = true;
+      if (canF && canE) break;
+    }
     if (c === F && !canF) return null;
     if (c === E && !canE) return null;
     if (c === U) {
@@ -108,126 +87,57 @@ function solveLineRaw(L: Line): [number, number][] | null {
   return out;
 }
 
-function solveLine(L: Line): [number, number][] | null {
-  return solveLineRaw(L);
-}
-
-function countLineRaw(L: Line, cap: number): number {
-  const { n, k, b, m, pF, pE, C, SC, cells } = L;
-  work += n * (k + 1) * 2;
-  pF[0] = 0; pE[0] = 0;
-  for (let i = 0; i < n; i++) {
-    pF[i + 1] = pF[i]! + (cells[i] === F ? 1 : 0);
-    pE[i + 1] = pE[i]! + (cells[i] === E ? 1 : 0);
-  }
-  C.fill(0); C[0] = 1;
-  for (let j = 0; j < k; j++) {
-    let sc = 0;
-    for (let s = 0; s <= n; s++) {
-      sc = Math.min(cap, C[j * m + s]! + (s > 0 && cells[s - 1] !== F ? sc : 0));
-      SC[s] = sc;
+function countLine(L: Line, cap: number): number {
+  work += L.n * L.S;
+  const { n, S, tF, tE, acc, cells } = L;
+  let dp = new Float64Array(S), nd = new Float64Array(S);
+  dp[0] = 1;
+  for (let p = 0; p < n; p++) {
+    nd.fill(0);
+    const c = cells[p]!;
+    for (let s = 0; s < S; s++) {
+      const v = dp[s]!;
+      if (v === 0) continue;
+      if (c !== E && tF[s]! >= 0) nd[tF[s]!] = Math.min(cap, nd[tF[s]!]! + v);
+      if (c !== F && tE[s]! >= 0) nd[tE[s]!] = Math.min(cap, nd[tE[s]!]! + v);
     }
-    const bb = b[j]!;
-    for (let s = 0; s + bb <= n; s++) {
-      if (SC[s]! <= 0 || pE[s + bb] !== pE[s]) continue;
-      const end = s + bb;
-      if (end === n) C[(j + 1) * m + n] = Math.min(cap, C[(j + 1) * m + n]! + SC[s]!);
-      else if (cells[end] !== F) C[(j + 1) * m + end + 1] = Math.min(cap, C[(j + 1) * m + end + 1]! + SC[s]!);
-    }
+    const t = dp; dp = nd; nd = t;
   }
   let total = 0;
-  for (let i = 0; i <= n; i++) if (C[k * m + i]! > 0 && pF[n] === pF[i]) total = Math.min(cap, total + C[k * m + i]!);
+  for (let s = 0; s < S; s++) if (acc[s]) total = Math.min(cap, total + dp[s]!);
   return total;
 }
 
-function countLine(L: Line, cap: number): number {
-  return countLineRaw(L, cap);
-}
-
 function placementsOf(L: Line, cap: number): Uint8Array[] {
-  const { n, k, b, m, Bw, VS, pF, pE, cells } = L;
-  pF[0] = 0; pE[0] = 0;
-  for (let i = 0; i < n; i++) {
-    pF[i + 1] = pF[i]! + (cells[i] === F ? 1 : 0);
-    pE[i + 1] = pE[i]! + (cells[i] === E ? 1 : 0);
-  }
-  Bw.fill(0); VS.fill(0);
-  for (let i = n; i >= 0; i--) Bw[k * m + i] = pF[n] === pF[i] ? 1 : 0;
-  for (let j = k - 1; j >= 0; j--) {
-    const bb = b[j]!;
-    for (let s = 0; s + bb <= n; s++) {
-      const end = s + bb;
-      VS[j * m + s] = pE[end] === pE[s] && (end === n || (cells[end] !== F && Bw[(j + 1) * m + end + 1])) ? 1 : 0;
-    }
-    for (let i = n; i >= 0; i--) {
+  const { n, S, tF, tE, acc, bw, cells } = L;
+  bw.fill(0);
+  for (let s = 0; s < S; s++) bw[n * S + s] = acc[s]!;
+  for (let p = n - 1; p >= 0; p--) {
+    const c = cells[p]!;
+    for (let s = 0; s < S; s++) {
       let ok = 0;
-      if (i + bb <= n && VS[j * m + i]) ok = 1;
-      if (!ok && i < n && cells[i] !== F && Bw[j * m + i + 1]) ok = 1;
-      Bw[j * m + i] = ok;
+      if (c !== E && tF[s]! >= 0 && bw[(p + 1) * S + tF[s]!]) ok = 1;
+      if (!ok && c !== F && tE[s]! >= 0 && bw[(p + 1) * S + tE[s]!]) ok = 1;
+      bw[p * S + s] = ok;
     }
   }
   const out: Uint8Array[] = [];
   const path = new Uint8Array(n);
-  const rec = (j: number, i: number): void => {
+  const rec = (p: number, s: number): void => {
     if (out.length >= cap) return;
-    if (j === k) {
-      if (pF[n] === pF[i]) {
-        for (let p = i; p < n; p++) path[p] = E;
-        out.push(new Uint8Array(path));
-      }
-      return;
-    }
-    const bb = b[j]!;
-    if (i + bb <= n && VS[j * m + i]) {
-      for (let p = i; p < i + bb; p++) path[p] = F;
-      const end = i + bb;
-      if (end === n) rec(k, n);
-      else { path[end] = E; rec(j + 1, end + 1); }
-    }
-    if (i < n && cells[i] !== F && Bw[j * m + i + 1]) { path[i] = E; rec(j, i + 1); }
+    if (p === n) { if (acc[s]) out.push(new Uint8Array(path)); return; }
+    const c = cells[p]!;
+    if (c !== F && tE[s]! >= 0 && bw[(p + 1) * S + tE[s]!]) { path[p] = E; rec(p + 1, tE[s]!); }
+    if (c !== E && tF[s]! >= 0 && bw[(p + 1) * S + tF[s]!]) { path[p] = F; rec(p + 1, tF[s]!); }
   };
-  if (Bw[0]) rec(0, 0);
+  if (bw[0]) rec(0, 0);
   return out;
 }
 
-function makeAuto(blocks: number[], maxRem: number) {
-  const k = blocks.length;
-  const starts: number[] = [];
-  let s = k + 1;
-  for (let j = 0; j < k; j++) { starts.push(s); s += blocks[j]!; }
-  const S = s;
-  const tF = new Int32Array(S).fill(-1);
-  const tE = new Int32Array(S).fill(-1);
-  const acc = new Uint8Array(S);
-  for (let j = 0; j <= k; j++) { tE[j] = j; if (j < k) tF[j] = starts[j]!; }
-  for (let j = 0; j < k; j++) {
-    for (let r = 1; r <= blocks[j]!; r++) {
-      const id = starts[j]! + r - 1;
-      if (r < blocks[j]!) tF[id] = id + 1;
-      else tE[id] = j + 1;
-    }
-  }
-  acc[k] = 1;
-  if (k > 0) acc[starts[k - 1]! + blocks[k - 1]! - 1] = 1;
-  const feas = new Uint8Array(S * (maxRem + 1));
-  const cnt = new Float64Array(S * (maxRem + 1));
-  for (let st = 0; st < S; st++) { feas[st * (maxRem + 1)] = acc[st]!; cnt[st * (maxRem + 1)] = acc[st]!; }
-  for (let rem = 1; rem <= maxRem; rem++) {
-    for (let st = 0; st < S; st++) {
-      let f = 0, c = 0;
-      if (tF[st]! >= 0 && feas[tF[st]! * (maxRem + 1) + rem - 1]) { f = 1; c += cnt[tF[st]! * (maxRem + 1) + rem - 1]!; }
-      if (tE[st]! >= 0 && feas[tE[st]! * (maxRem + 1) + rem - 1]) { f = 1; c += cnt[tE[st]! * (maxRem + 1) + rem - 1]!; }
-      feas[st * (maxRem + 1) + rem] = f;
-      cnt[st * (maxRem + 1) + rem] = Math.min(1000000, c);
-    }
-  }
-  return { S, tF, tE, acc, feas, cnt, stride: maxRem + 1 };
-}
-
 class Solver {
-  W: number; H: number; lines: Line[]; grid: Int8Array; rc: number[][]; cc: number[][];
+  W: number; H: number; lines: Line[]; grid: Int8Array;
   constructor(W: number, H: number, rc: number[][], cc: number[][]) {
-    this.W = W; this.H = H; this.rc = rc; this.cc = cc;
+    this.W = W; this.H = H;
     this.lines = [];
     for (let r = 0; r < H; r++) this.lines.push(makeLine(W, rc[r]!));
     for (let c = 0; c < W; c++) this.lines.push(makeLine(H, cc[c]!));
@@ -274,7 +184,6 @@ class Solver {
   search(g0: Int8Array): Int8Array | null {
     const H = this.H, W = this.W;
     const settle = (g: Int8Array): number => {
-      // 1 solved, 0 stuck, -1 contradiction/cap
       for (let moved = true; moved;) {
         moved = false;
         if (this.unknowns(g) === 0) return 1;
@@ -338,70 +247,11 @@ class Solver {
     };
     return visit(new Int8Array(g0));
   }
-  solveByRows(fixed: Int8Array): Int8Array | null {
-    const W = this.W, H = this.H;
-    const maxRem = Math.max(W, H);
-    const colA = this.cc.map((b) => makeAuto(b, maxRem));
-    const rowA = this.rc.map((b) => makeAuto(b, maxRem));
-    const out = new Int8Array(W * H);
-    const dead = new Set<string>();
-    let nodes = 0;
-    const dfs = (r: number, colStates: Uint8Array): boolean => {
-      if (r === H) {
-        for (let c = 0; c < W; c++) if (!colA[c]!.acc[colStates[c]!]) return false;
-        return true;
-      }
-      const key = r + ':' + String.fromCharCode(...colStates);
-      if (dead.has(key)) return false;
-      const ra = rowA[r]!;
-      const bits = new Uint8Array(W);
-      const next = new Uint8Array(W);
-      const pls: { bits: Uint8Array; next: Uint8Array; score: number }[] = [];
-      const gen = (c: number, rs: number): void => {
-        if (pls.length >= 20000 || nodes > 3000000) return;
-        nodes++;
-        if (c === W) {
-          if (ra.acc[rs]) {
-            let score = 0;
-            for (let cc = 0; cc < W; cc++) score += Math.log1p(colA[cc]!.cnt[next[cc]! * colA[cc]!.stride + (H - r - 1)]!);
-            pls.push({ bits: new Uint8Array(bits), next: new Uint8Array(next), score });
-          }
-          return;
-        }
-        const fx = fixed[r * W + c]!;
-        const ca = colA[c]!;
-        const cs = colStates[c]!;
-        for (let vi = 0; vi < 2; vi++) {
-          const v = vi === 0 ? 1 : 0;
-          if (fx === F && v !== 1) continue;
-          if (fx === E && v !== 0) continue;
-          const nr = v === 1 ? ra.tF[rs]! : ra.tE[rs]!;
-          if (nr < 0 || !ra.feas[nr * ra.stride + (W - c - 1)]) continue;
-          const nc = v === 1 ? ca.tF[cs]! : ca.tE[cs]!;
-          if (nc < 0 || !ca.feas[nc * ca.stride + (H - r - 1)]) continue;
-          bits[c] = v;
-          next[c] = nc;
-          gen(c + 1, nr);
-        }
-      };
-      gen(0, 0);
-      pls.sort((a, b) => a.score - b.score);
-      for (const pl of pls) {
-        for (let c = 0; c < W; c++) out[r * W + c] = pl.bits[c] === 1 ? F : E;
-        if (dfs(r + 1, pl.next)) return true;
-        if (nodes > 3000000) return false;
-      }
-      dead.add(key);
-      return false;
-    };
-    return dfs(0, new Uint8Array(W)) ? out : null;
-  }
   solve(): Int8Array {
     work = 0;
     const seed: number[] = [];
     for (let i = 0; i < this.H + this.W; i++) seed.push(i);
     if (!this.propagate(this.grid, seed)) return this.grid;
-    if (this.unknowns(this.grid) === 0) return this.grid;
     const sol = this.search(this.grid);
     return sol ?? this.grid;
   }
