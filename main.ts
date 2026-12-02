@@ -274,6 +274,7 @@ class Solver {
     }
   }
   solve(): Int8Array {
+    work = 0;
     const seed: number[] = [];
     for (let i = 0; i < this.H + this.W; i++) seed.push(i);
     if (!this.propagate(this.grid, seed)) return this.grid;
