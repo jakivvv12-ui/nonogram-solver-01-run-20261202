@@ -183,9 +183,11 @@ class Solver {
   }
   search(g0: Int8Array): Int8Array | null {
     const H = this.H, W = this.W;
+    let branchBest: { f: Int8Array; e: Int8Array; score: number } | null = null;
     const settle = (g: Int8Array): number => {
       for (let moved = true; moved;) {
         moved = false;
+        branchBest = null;
         if (this.unknowns(g) === 0) return 1;
         for (let cell = 0; cell < g.length; cell++) {
           if (g[cell] !== U) continue;
@@ -209,6 +211,9 @@ class Solver {
           if (changed) {
             if (!this.propagate(g, seeds)) return -1;
             moved = true;
+          } else {
+            const score = this.unknowns(a) * this.unknowns(b);
+            if (branchBest === null || score < branchBest.score) branchBest = { f: a, e: b, score };
           }
         }
       }
@@ -232,6 +237,15 @@ class Solver {
       const st = settle(g);
       if (st === 1) return g;
       if (st !== 0) return null;
+      if (branchBest !== null) {
+        const kids = this.unknowns(branchBest.f) <= this.unknowns(branchBest.e) ? [branchBest.f, branchBest.e] : [branchBest.e, branchBest.f];
+        for (const kid of kids) {
+          const sol = visit(new Int8Array(kid));
+          if (sol !== null) return sol;
+          if (work > WORK_CAP) return null;
+        }
+        return null;
+      }
       const cell = branchCell(g);
       if (cell < 0) return null;
       for (const v of [F, E]) {
