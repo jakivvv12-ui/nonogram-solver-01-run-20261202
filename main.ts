@@ -21,13 +21,14 @@ function makeLine(n: number, blocks: number[]) {
     Fw: new Uint8Array(size), Bw: new Uint8Array(size), SR: new Uint8Array(size), BR: new Uint8Array(size), VS: new Uint8Array(size),
     pF: new Int32Array(m), pE: new Int32Array(m), diff: new Int32Array(m),
     C: new Float64Array(size), SC: new Float64Array(m),
+    cache: new Map<string, [number, number][] | null>(), countCache: new Map<string, number>(),
     cells: new Int8Array(n),
   };
 }
 
 type Line = ReturnType<typeof makeLine>;
 
-function solveLine(L: Line): [number, number][] | null {
+function solveLineRaw(L: Line): [number, number][] | null {
   const { n, k, b, m, Fw, Bw, SR, BR, VS, pF, pE, diff, cells } = L;
   work += n * (k + 1) * 5;
   pF[0] = 0; pE[0] = 0;
@@ -107,7 +108,11 @@ function solveLine(L: Line): [number, number][] | null {
   return out;
 }
 
-function countLine(L: Line, cap: number): number {
+function solveLine(L: Line): [number, number][] | null {
+  return solveLineRaw(L);
+}
+
+function countLineRaw(L: Line, cap: number): number {
   const { n, k, b, m, pF, pE, C, SC, cells } = L;
   work += n * (k + 1) * 2;
   pF[0] = 0; pE[0] = 0;
@@ -133,6 +138,10 @@ function countLine(L: Line, cap: number): number {
   let total = 0;
   for (let i = 0; i <= n; i++) if (C[k * m + i]! > 0 && pF[n] === pF[i]) total = Math.min(cap, total + C[k * m + i]!);
   return total;
+}
+
+function countLine(L: Line, cap: number): number {
+  return countLineRaw(L, cap);
 }
 
 function placementsOf(L: Line, cap: number): Uint8Array[] {
@@ -263,90 +272,71 @@ class Solver {
     return this.propagate(ng, [r, this.H + c]) ? ng : null;
   }
   search(g0: Int8Array): Int8Array | null {
-    let g = g0;
     const H = this.H, W = this.W;
-    const load = (id: number): void => {
-      const L = this.lines[id]!;
-      if (id < H) { for (let c = 0; c < W; c++) L.cells[c] = g[id * W + c]!; }
-      else { const c = id - H; for (let r = 0; r < H; r++) L.cells[r] = g[r * W + c]!; }
+    const settle = (g: Int8Array): number => {
+      // 1 solved, 0 stuck, -1 contradiction/cap
+      for (let moved = true; moved;) {
+        moved = false;
+        if (this.unknowns(g) === 0) return 1;
+        for (let cell = 0; cell < g.length; cell++) {
+          if (g[cell] !== U) continue;
+          if (work > WORK_CAP) return -1;
+          const a = this.trySet(g, cell, F);
+          if (a !== null && this.unknowns(a) === 0) { g.set(a); return 1; }
+          const b = this.trySet(g, cell, E);
+          if (a === null && b === null) return -1;
+          if (b !== null && this.unknowns(b) === 0 && a === null) { g.set(b); return 1; }
+          if (a === null) { g.set(b!); moved = true; continue; }
+          if (b === null) { g.set(a); moved = true; continue; }
+          let changed = false;
+          const seeds: number[] = [];
+          for (let i = 0; i < g.length; i++) {
+            if (g[i] === U && a[i] !== U && a[i] === b[i]) {
+              g[i] = a[i]!;
+              changed = true;
+              seeds.push(Math.floor(i / W), H + (i % W));
+            }
+          }
+          if (changed) {
+            if (!this.propagate(g, seeds)) return -1;
+            moved = true;
+          }
+        }
+      }
+      return this.unknowns(g) === 0 ? 1 : 0;
     };
-    while (true) {
-      if (work > WORK_CAP) return null;
-      if (this.unknowns(g) === 0) return g;
-      const rowU = new Int32Array(H), colU = new Int32Array(W);
-      for (let i = 0; i < g.length; i++) if (g[i] === U) { rowU[Math.floor(i / W)]!++; colU[i % W]!++; }
-      const counts: { id: number; count: number; unk: number }[] = [];
-      for (let id = 0; id < H + W; id++) {
-        const unk = id < H ? rowU[id]! : colU[id - H]!;
-        if (unk === 0) continue;
-        load(id);
-        const count = countLine(this.lines[id]!, 100000);
-        if (count === 0) return null;
-        counts.push({ id, count, unk });
+    const branchCell = (g: Int8Array): number => {
+      let best = -1, bestCount = Infinity;
+      for (let y = 0; y < H; y++) {
+        let n = 0, first = -1;
+        for (let x = 0; x < W; x++) if (g[y * W + x] === U) { n++; if (first < 0) first = y * W + x; }
+        if (n > 0 && n < bestCount) { bestCount = n; best = first; }
       }
-      if (counts.length === 0) return g;
-      counts.sort((a, b) => a.count - b.count || a.unk - b.unk || a.id - b.id);
-      const unkList: number[] = [];
-      for (let i = 0; i < g.length; i++) if (g[i] === U) unkList.push(i);
-      const forced = new Map<number, number>();
-      let best: { f: Int8Array; e: Int8Array; score: number } | null = null;
-      for (const idx of unkList) {
-        if (work > WORK_CAP) return null;
-        const rf = this.trySet(g, idx, F);
-        const re = this.trySet(g, idx, E);
-        if (rf === null && re === null) return null;
-        if (rf === null) { forced.set(idx, E); continue; }
-        if (re === null) { forced.set(idx, F); continue; }
-        for (let i = 0; i < g.length; i++) {
-          if (g[i] === U && rf[i] !== U && rf[i] === re[i]) {
-            const old = forced.get(i);
-            if (old !== undefined && old !== rf[i]) return null;
-            forced.set(i, rf[i]!);
-          }
-        }
-        const score = this.unknowns(rf) * this.unknowns(re);
-        if (best === null || score < best.score) best = { f: rf, e: re, score };
+      for (let x = 0; x < W; x++) {
+        let n = 0, first = -1;
+        for (let y = 0; y < H; y++) if (g[y * W + x] === U) { n++; if (first < 0) first = y * W + x; }
+        if (n > 0 && n < bestCount) { bestCount = n; best = first; }
       }
-      if (forced.size > 0) {
-        const seeds: number[] = [];
-        for (const [i, v] of forced) { g[i] = v; seeds.push(Math.floor(i / W), H + (i % W)); }
-        if (!this.propagate(g, seeds)) return null;
-        continue;
-      }
-      const minLine = counts[0]!;
-      if (minLine.count <= 160) {
-        load(minLine.id);
-        const pls = placementsOf(this.lines[minLine.id]!, 160);
-        const kids: { g: Int8Array; unk: number }[] = [];
-        for (const pl of pls) {
-          const ng = new Int8Array(g);
-          const seeds: number[] = [minLine.id];
-          if (minLine.id < H) {
-            for (let c = 0; c < W; c++) { ng[minLine.id * W + c] = pl[c]!; seeds.push(H + c); }
-          } else {
-            const c = minLine.id - H;
-            for (let r = 0; r < H; r++) { ng[r * W + c] = pl[r]!; seeds.push(r); }
-          }
-          if (this.propagate(ng, seeds)) kids.push({ g: ng, unk: this.unknowns(ng) });
-          if (work > WORK_CAP) return null;
-        }
-        kids.sort((a, b) => a.unk - b.unk);
-        for (const kid of kids) {
-          const sol = this.search(kid.g);
-          if (sol !== null) return sol;
-          if (work > WORK_CAP) return null;
-        }
-        return null;
-      }
-      if (best === null) return null;
-      const kids = this.unknowns(best.f) <= this.unknowns(best.e) ? [best.f, best.e] : [best.e, best.f];
-      for (const kid of kids) {
-        const sol = this.search(kid);
+      return best;
+    };
+    const visit = (g: Int8Array): Int8Array | null => {
+      const st = settle(g);
+      if (st === 1) return g;
+      if (st !== 0) return null;
+      const cell = branchCell(g);
+      if (cell < 0) return null;
+      for (const v of [F, E]) {
+        const ng = new Int8Array(g);
+        ng[cell] = v;
+        const r = Math.floor(cell / W), c = cell % W;
+        if (!this.propagate(ng, [r, H + c])) continue;
+        const sol = visit(ng);
         if (sol !== null) return sol;
         if (work > WORK_CAP) return null;
       }
       return null;
-    }
+    };
+    return visit(new Int8Array(g0));
   }
   solveByRows(fixed: Int8Array): Int8Array | null {
     const W = this.W, H = this.H;
@@ -412,8 +402,6 @@ class Solver {
     for (let i = 0; i < this.H + this.W; i++) seed.push(i);
     if (!this.propagate(this.grid, seed)) return this.grid;
     if (this.unknowns(this.grid) === 0) return this.grid;
-    const byRows = this.solveByRows(this.grid);
-    if (byRows !== null) return byRows;
     const sol = this.search(this.grid);
     return sol ?? this.grid;
   }
