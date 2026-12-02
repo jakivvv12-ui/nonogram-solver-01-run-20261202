@@ -183,7 +183,8 @@ class Solver {
   }
   search(g0: Int8Array): Int8Array | null {
     const H = this.H, W = this.W;
-    let branchBest: { f: Int8Array; e: Int8Array; score: number } | null = null;
+    let branchBest: { f: Int8Array; e: Int8Array; score: number; cell: number } | null = null;
+    let restart = 0, nodeLimit = 250, nodes = 0, aborted = false;
     const settle = (g: Int8Array, depth: number): number => {
       for (let moved = true; moved;) {
         moved = false;
@@ -221,7 +222,7 @@ class Solver {
             moved = true;
           } else {
             const score = this.unknowns(a) * this.unknowns(b);
-            if (branchBest === null || score < branchBest.score) branchBest = { f: a, e: b, score };
+            if (branchBest === null || score < branchBest.score) branchBest = { f: a, e: b, score, cell };
           }
         }
       }
@@ -242,11 +243,13 @@ class Solver {
       return best;
     };
     const visit = (g: Int8Array, deep: boolean): Int8Array | null => {
+      if (++nodes > nodeLimit) { aborted = true; return null; }
       const st = settle(g, deep ? 1 : 0);
       if (st === 1) return g;
       if (st !== 0) return null;
       if (branchBest !== null) {
-        const kids = this.unknowns(branchBest.f) <= this.unknowns(branchBest.e) ? [branchBest.f, branchBest.e] : [branchBest.e, branchBest.f];
+        const ordered = this.unknowns(branchBest.f) <= this.unknowns(branchBest.e) ? [branchBest.f, branchBest.e] : [branchBest.e, branchBest.f];
+        const kids = (restart + branchBest.cell) % 2 === 0 ? ordered : [ordered[1]!, ordered[0]!];
         for (const kid of kids) {
           const sol = visit(new Int8Array(kid), false);
           if (sol !== null) return sol;
@@ -256,7 +259,7 @@ class Solver {
       }
       const cell = branchCell(g);
       if (cell < 0) return null;
-      for (const v of [F, E]) {
+      for (const v of (restart + cell) % 2 === 0 ? [F, E] : [E, F]) {
         const ng = new Int8Array(g);
         ng[cell] = v;
         const r = Math.floor(cell / W), c = cell % W;
@@ -267,7 +270,15 @@ class Solver {
       }
       return null;
     };
-    return visit(new Int8Array(g0), W * H > 2500);
+    for (restart = 0; restart < 40 && work <= WORK_CAP; restart++) {
+      nodes = 0;
+      aborted = false;
+      nodeLimit = 250 * (1 << Math.min(restart, 5));
+      const sol = visit(new Int8Array(g0), W * H > 2500 && restart === 0);
+      if (sol !== null) return sol;
+      if (!aborted) return null;
+    }
+    return null;
   }
   solve(): Int8Array {
     work = 0;
