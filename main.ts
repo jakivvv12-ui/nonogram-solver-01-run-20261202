@@ -181,10 +181,44 @@ function placementsOf(L: Line, cap: number): Uint8Array[] {
   return out;
 }
 
+function makeAuto(blocks: number[], maxRem: number) {
+  const k = blocks.length;
+  const starts: number[] = [];
+  let s = k + 1;
+  for (let j = 0; j < k; j++) { starts.push(s); s += blocks[j]!; }
+  const S = s;
+  const tF = new Int32Array(S).fill(-1);
+  const tE = new Int32Array(S).fill(-1);
+  const acc = new Uint8Array(S);
+  for (let j = 0; j <= k; j++) { tE[j] = j; if (j < k) tF[j] = starts[j]!; }
+  for (let j = 0; j < k; j++) {
+    for (let r = 1; r <= blocks[j]!; r++) {
+      const id = starts[j]! + r - 1;
+      if (r < blocks[j]!) tF[id] = id + 1;
+      else tE[id] = j + 1;
+    }
+  }
+  acc[k] = 1;
+  if (k > 0) acc[starts[k - 1]! + blocks[k - 1]! - 1] = 1;
+  const feas = new Uint8Array(S * (maxRem + 1));
+  const cnt = new Float64Array(S * (maxRem + 1));
+  for (let st = 0; st < S; st++) { feas[st * (maxRem + 1)] = acc[st]!; cnt[st * (maxRem + 1)] = acc[st]!; }
+  for (let rem = 1; rem <= maxRem; rem++) {
+    for (let st = 0; st < S; st++) {
+      let f = 0, c = 0;
+      if (tF[st]! >= 0 && feas[tF[st]! * (maxRem + 1) + rem - 1]) { f = 1; c += cnt[tF[st]! * (maxRem + 1) + rem - 1]!; }
+      if (tE[st]! >= 0 && feas[tE[st]! * (maxRem + 1) + rem - 1]) { f = 1; c += cnt[tE[st]! * (maxRem + 1) + rem - 1]!; }
+      feas[st * (maxRem + 1) + rem] = f;
+      cnt[st * (maxRem + 1) + rem] = Math.min(1000000, c);
+    }
+  }
+  return { S, tF, tE, acc, feas, cnt, stride: maxRem + 1 };
+}
+
 class Solver {
-  W: number; H: number; lines: Line[]; grid: Int8Array;
+  W: number; H: number; lines: Line[]; grid: Int8Array; rc: number[][]; cc: number[][];
   constructor(W: number, H: number, rc: number[][], cc: number[][]) {
-    this.W = W; this.H = H;
+    this.W = W; this.H = H; this.rc = rc; this.cc = cc;
     this.lines = [];
     for (let r = 0; r < H; r++) this.lines.push(makeLine(W, rc[r]!));
     for (let c = 0; c < W; c++) this.lines.push(makeLine(H, cc[c]!));
@@ -314,11 +348,72 @@ class Solver {
       return null;
     }
   }
+  solveByRows(fixed: Int8Array): Int8Array | null {
+    const W = this.W, H = this.H;
+    const maxRem = Math.max(W, H);
+    const colA = this.cc.map((b) => makeAuto(b, maxRem));
+    const rowA = this.rc.map((b) => makeAuto(b, maxRem));
+    const out = new Int8Array(W * H);
+    const dead = new Set<string>();
+    let nodes = 0;
+    const dfs = (r: number, colStates: Uint8Array): boolean => {
+      if (r === H) {
+        for (let c = 0; c < W; c++) if (!colA[c]!.acc[colStates[c]!]) return false;
+        return true;
+      }
+      const key = r + ':' + String.fromCharCode(...colStates);
+      if (dead.has(key)) return false;
+      const ra = rowA[r]!;
+      const bits = new Uint8Array(W);
+      const next = new Uint8Array(W);
+      const pls: { bits: Uint8Array; next: Uint8Array; score: number }[] = [];
+      const gen = (c: number, rs: number): void => {
+        if (pls.length >= 20000 || nodes > 3000000) return;
+        nodes++;
+        if (c === W) {
+          if (ra.acc[rs]) {
+            let score = 0;
+            for (let cc = 0; cc < W; cc++) score += Math.log1p(colA[cc]!.cnt[next[cc]! * colA[cc]!.stride + (H - r - 1)]!);
+            pls.push({ bits: new Uint8Array(bits), next: new Uint8Array(next), score });
+          }
+          return;
+        }
+        const fx = fixed[r * W + c]!;
+        const ca = colA[c]!;
+        const cs = colStates[c]!;
+        for (let vi = 0; vi < 2; vi++) {
+          const v = vi === 0 ? 1 : 0;
+          if (fx === F && v !== 1) continue;
+          if (fx === E && v !== 0) continue;
+          const nr = v === 1 ? ra.tF[rs]! : ra.tE[rs]!;
+          if (nr < 0 || !ra.feas[nr * ra.stride + (W - c - 1)]) continue;
+          const nc = v === 1 ? ca.tF[cs]! : ca.tE[cs]!;
+          if (nc < 0 || !ca.feas[nc * ca.stride + (H - r - 1)]) continue;
+          bits[c] = v;
+          next[c] = nc;
+          gen(c + 1, nr);
+        }
+      };
+      gen(0, 0);
+      pls.sort((a, b) => a.score - b.score);
+      for (const pl of pls) {
+        for (let c = 0; c < W; c++) out[r * W + c] = pl.bits[c] === 1 ? F : E;
+        if (dfs(r + 1, pl.next)) return true;
+        if (nodes > 3000000) return false;
+      }
+      dead.add(key);
+      return false;
+    };
+    return dfs(0, new Uint8Array(W)) ? out : null;
+  }
   solve(): Int8Array {
     work = 0;
     const seed: number[] = [];
     for (let i = 0; i < this.H + this.W; i++) seed.push(i);
     if (!this.propagate(this.grid, seed)) return this.grid;
+    if (this.unknowns(this.grid) === 0) return this.grid;
+    const byRows = this.solveByRows(this.grid);
+    if (byRows !== null) return byRows;
     const sol = this.search(this.grid);
     return sol ?? this.grid;
   }
